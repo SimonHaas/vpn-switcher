@@ -28,13 +28,28 @@ A small web UI for a **gluetun + tailscale exit node** setup. You can:
      `GET /v1/vpn/settings`, `PUT /v1/vpn/settings`, `GET /v1/vpn/status` and `GET /v1/publicip/ip`.
    * **Each tailscale sidecar** uses `network_mode: service:<its gluetun>` and mounts the **shared** state dir.
    * **Put the switcher** on the same Docker network as the gluetun containers. It reaches them at `http://<container>:8000`.
-2. `docker compose up -d --build`, then open `http://<docker-host>:8080`.
+2. `docker compose up -d`, then open `http://<docker-host>:8080`.
    * On the very first `up`, every provider starts once. As soon as you press **Activate**, the switcher stops all but the active one. After a host reboot, `restart: unless-stopped` brings back only the provider that was running.
 3. Optional: set `UI_PASSWORD` (and `UI_USERNAME`) to turn on basic auth.
 
 ### Parallel mode
 
 Set `mode: parallel` in `config.yaml` if you'd rather run every provider at the same time as **separate** exit nodes. Each tailscale sidecar then needs its own state dir and hostname. The UI then shows Start/Stop and location controls for each provider, and switching providers happens on the client by picking a different exit node.
+
+## Docker image
+
+GitHub Actions builds `ghcr.io/simonhaas/vpn-switcher` for `linux/amd64` and `linux/arm64`:
+
+| Event | Tags |
+|---|---|
+| push to `main` | `latest`, `sha-<short>` |
+| tag `v1.2.3` | `1.2.3`, `1.2`, `sha-<short>` |
+| pull request | built only, not pushed |
+
+Because the repository is private, the package is private too. Either run
+`docker login ghcr.io` on the host (with a PAT that has `read:packages`) or make
+the package public under *Package settings*. To build it yourself instead, swap `image:` for
+`build: .` in the compose file.
 
 ## Security notes
 

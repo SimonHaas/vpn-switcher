@@ -78,7 +78,8 @@ services:
     networks: [vpn]
 
   vpn-switcher:
-    build: .
+    image: ghcr.io/simonhaas/vpn-switcher:latest
+    # build: .                         # or build locally from this repo
     container_name: vpn-switcher
     restart: unless-stopped
     environment:
