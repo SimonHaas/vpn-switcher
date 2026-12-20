@@ -1,0 +1,97 @@
+# Example stack: two VPN providers, one shared tailscale exit node, and the switcher.
+# Put secrets in .env next to this file (see .env.example).
+
+x-tailscale: &tailscale
+  image: tailscale/tailscale:latest
+  restart: unless-stopped
+  cap_add: [NET_ADMIN, SYS_MODULE]
+  devices: [/dev/net/tun:/dev/net/tun]
+  environment:
+    TS_AUTHKEY: ${TS_AUTHKEY}          # only needed for the first login
+    TS_HOSTNAME: vpn-exit              # the single exit node your devices use
+    TS_STATE_DIR: /var/lib/tailscale
+    TS_USERSPACE: "false"
+    TS_EXTRA_ARGS: --advertise-exit-node
+  volumes:
+    # SHARED by all sidecars -> same tailscale node whichever provider is active.
+    # Never run two of them at once (exclusive mode takes care of that).
+    - ./tailscale-state:/var/lib/tailscale
+
+x-gluetun: &gluetun
+  image: qmcgaw/gluetun:latest
+  restart: unless-stopped
+  cap_add: [NET_ADMIN]
+  devices: [/dev/net/tun:/dev/net/tun]
+  networks: [vpn]
+
+services:
+  gluetun-nord:
+    <<: *gluetun
+    container_name: gluetun-nord
+    environment:
+      VPN_SERVICE_PROVIDER: nordvpn
+      VPN_TYPE: wireguard
+      WIREGUARD_PRIVATE_KEY: ${NORD_WG_KEY}
+      SERVER_COUNTRIES: Germany        # initial value; the switcher overrides it at runtime
+      # Let the switcher use the control server API with an API key:
+      HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE: '{"auth":"apikey","apikey":"${GLUETUN_API_KEY}"}'
+      # Tailnet (CGNAT) range so tailscale clients can be routed back:
+      FIREWALL_OUTBOUND_SUBNETS: 100.64.0.0/10
+    volumes: [./gluetun-nord:/gluetun]
+
+  tailscale-nord:
+    <<: *tailscale
+    container_name: tailscale-nord
+    network_mode: service:gluetun-nord
+    depends_on: [gluetun-nord]
+
+  gluetun-proton:
+    <<: *gluetun
+    container_name: gluetun-proton
+    environment:
+      VPN_SERVICE_PROVIDER: protonvpn
+      VPN_TYPE: wireguard
+      WIREGUARD_PRIVATE_KEY: ${PROTON_WG_KEY}
+      SERVER_COUNTRIES: Netherlands
+      HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE: '{"auth":"apikey","apikey":"${GLUETUN_API_KEY}"}'
+      FIREWALL_OUTBOUND_SUBNETS: 100.64.0.0/10
+    volumes: [./gluetun-proton:/gluetun]
+
+  tailscale-proton:
+    <<: *tailscale
+    container_name: tailscale-proton
+    network_mode: service:gluetun-proton
+    depends_on: [gluetun-proton]
+
+  # Only exposes the bits of the Docker API the switcher needs
+  # (list/inspect/start/stop/restart containers, read files out of them).
+  docker-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      POST: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+    networks: [vpn]
+
+  vpn-switcher:
+    build: .
+    container_name: vpn-switcher
+    restart: unless-stopped
+    environment:
+      DOCKER_HOST: tcp://docker-proxy:2375
+      GLUETUN_API_KEY: ${GLUETUN_API_KEY}
+      UI_USERNAME: ${UI_USERNAME:-admin}
+      UI_PASSWORD: ${UI_PASSWORD:-}     # empty = no login (fine if only reachable via tailnet/LAN)
+    volumes:
+      - ./config.yaml:/config/config.yaml:ro
+      - ./switcher-data:/data
+    ports: ["8080:8080"]
+    networks: [vpn]
+    depends_on: [docker-proxy]
+
+networks:
+  vpn:

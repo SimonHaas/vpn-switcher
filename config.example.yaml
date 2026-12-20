@@ -1,0 +1,23 @@
+# exclusive: only one provider runs at a time; all tailscale sidecars share one
+#            state dir, so the tailnet always sees the same exit node.
+# parallel:  every provider runs on its own (each with its own exit node);
+#            the UI just changes locations and starts/stops them.
+mode: exclusive
+
+# seconds between checks that re-apply your chosen location if gluetun restarted
+# and enforce "only one running" in exclusive mode
+reconcile_interval: 30
+
+providers:
+  - id: nord                       # used in URLs/state, keep stable
+    name: NordVPN                  # shown in the UI
+    container: gluetun-nord        # gluetun container name
+    # control_url: http://gluetun-nord:8000   # default: http://<container>:8000
+    api_key_env: GLUETUN_API_KEY   # or: api_key: "..."   (or username/password for basic auth)
+    companions: [tailscale-nord]   # started/stopped together with gluetun
+
+  - id: proton
+    name: ProtonVPN
+    container: gluetun-proton
+    api_key_env: GLUETUN_API_KEY
+    companions: [tailscale-proton]

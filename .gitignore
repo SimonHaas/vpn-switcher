@@ -1,0 +1,6 @@
+.env
+config.yaml
+switcher-data/
+tailscale-state/
+gluetun-*/
+__pycache__/

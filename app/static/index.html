@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VPN Switcher</title>
+<style>
+  :root {
+    --bg: #0f1115; --card: #171a21; --line: #262a33; --text: #e6e8ec; --muted: #8b919c;
+    --accent: #4f8cff; --ok: #3fb950; --warn: #d29922; --bad: #f85149;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #f5f6f8; --card: #fff; --line: #e2e5ea; --text: #1b1f24; --muted: #646b76; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 16px 64px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; }
+  .hero { margin: 18px 0 22px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+  .hero .label { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: .05em; }
+  .hero .big { font-size: 24px; font-weight: 600; margin-top: 4px; }
+  .hero .sub { color: var(--muted); margin-top: 2px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .row.between { justify-content: space-between; }
+  .name { font-weight: 600; font-size: 17px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+  .badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--accent); color: #fff; text-transform: uppercase; letter-spacing: .04em; }
+  .kv { display: grid; grid-template-columns: 90px 1fr; gap: 2px 8px; font-size: 14px; }
+  .kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+  label { font-size: 13px; color: var(--muted); display: block; margin-bottom: 4px; }
+  select, input { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; }
+  button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .actions button { flex: 1; }
+  .err { color: var(--bad); font-size: 13px; overflow-wrap: anywhere; }
+  .note { font-size: 13px; color: var(--muted); }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--card); border: 1px solid var(--line); padding: 10px 16px; border-radius: 10px; display: none; max-width: 90vw; box-shadow: 0 6px 24px rgba(0,0,0,.25); }
+  #toast.bad { border-color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>VPN Switcher</h1>
+    <span class="muted" id="mode"></span>
+  </header>
+
+  <section class="hero" id="hero">
+    <div class="label">Exit node traffic currently leaves via</div>
+    <div class="big" id="hero-main">…</div>
+    <div class="sub" id="hero-sub"></div>
+  </section>
+
+  <div class="grid" id="cards"></div>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const locCache = {};          // provider id -> locations payload
+const busy = new Set();       // provider ids with an action in flight
+const drafts = {};
+const locErrShown = new Set();            // provider id -> {country, city} picked but not applied
+let overview = null;
+
+async function api(method, path, body) {
+  const r = await fetch(path, {
+    method, headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  return data;
+}
+
+function toast(msg, bad = false) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = bad ? "bad" : ""; t.style.display = "block";
+  clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = "none"), 5000);
+}
+
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+function dotClass(p) {
+  if (!p.running) return "";
+  if (p.error) return "bad";
+  return p.vpn_status === "running" ? "ok" : "warn";
+}
+
+function where(p) {
+  const ip = p.public_ip;
+  if (!p.running) return "stopped";
+  if (!ip || !ip.public_ip) return p.vpn_status === "running" ? "connecting…" : (p.vpn_status || "unknown");
+  return [ip.city, ip.country].filter(Boolean).join(", ") || ip.public_ip;
+}
+
+function renderHero() {
+  const act = overview.providers.find(p => p.active);
+  const main = $("#hero-main"), sub = $("#hero-sub");
+  if (!act) {
+    main.textContent = overview.mode === "exclusive" ? "No provider active" : "Parallel mode";
+    sub.textContent = overview.mode === "exclusive" ? "Pick a provider below and press Activate." : "Each provider runs independently.";
+    return;
+  }
+  main.textContent = `${act.name} · ${where(act)}`;
+  const ip = act.public_ip || {};
+  sub.textContent = [ip.public_ip, ip.organization].filter(Boolean).join(" · ");
+}
+
+async function loadLocations(id, refresh = false) {
+  if (locCache[id] && !refresh) return locCache[id];
+  locCache[id] = await api("GET", `/api/providers/${id}/locations${refresh ? "?refresh=1" : ""}`);
+  return locCache[id];
+}
+
+function cardHTML(p) {
+  const sel = drafts[p.id] || p.selection || {};
+  const ip = p.public_ip || {};
+  const cur = p.current ? (p.current.countries.join(", ") || "any") + (p.current.cities.length ? " / " + p.current.cities.join(", ") : "") : "—";
+  const isBusy = busy.has(p.id);
+  const exclusive = overview.mode === "exclusive";
+  return `
+    <div class="row between">
+      <div class="row"><span class="dot ${dotClass(p)}"></span><span class="name">${esc(p.name)}</span></div>
+      ${p.active ? '<span class="badge">Active</span>' : ""}
+    </div>
+    <dl class="kv">
+      <dt>Provider</dt><dd>${esc(p.provider || "?")} · ${esc(p.vpn_type || "")}</dd>
+      <dt>Exit</dt><dd>${esc(where(p))}</dd>
+      <dt>Public IP</dt><dd>${esc(ip.public_ip || "—")}</dd>
+      <dt>Gluetun</dt><dd>${esc(cur)}</dd>
+      <dt>Container</dt><dd>${esc(p.container)} (${esc(p.container_status)})${p.companions.map(c => `<br><span class="muted">${esc(c.name)}: ${esc(c.status)}</span>`).join("")}</dd>
+    </dl>
+    <div>
+      <label>Country</label>
+      <select data-role="country" ${isBusy ? "disabled" : ""}><option value="">Loading…</option></select>
+    </div>
+    <div>
+      <label>City</label>
+      <select data-role="city" ${isBusy ? "disabled" : ""}><option value="">Any city</option></select>
+    </div>
+    ${p.error ? `<div class="err">${esc(p.error)}</div>` : ""}
+    <div class="actions">
+      <button class="primary" data-act="apply" ${isBusy ? "disabled" : ""}>${p.running ? "Apply location" : "Save location"}</button>
+      ${exclusive
+        ? (p.active
+            ? `<button class="danger" data-act="stop" ${isBusy ? "disabled" : ""}>Stop</button>`
+            : `<button data-act="activate" ${isBusy ? "disabled" : ""}>Activate</button>`)
+        : (p.running
+            ? `<button class="danger" data-act="stop" ${isBusy ? "disabled" : ""}>Stop</button>`
+            : `<button data-act="activate" ${isBusy ? "disabled" : ""}>Start</button>`)}
+    </div>
+    ${isBusy ? '<div class="note">Working… switching can take up to a minute.</div>' : ""}
+    <div class="note"><a href="#" data-act="refresh" style="color:inherit">Refresh server list</a></div>`;
+}
+
+function fillSelects(card, p, locs) {
+  const sel = drafts[p.id] || p.selection || {};
+  const cSel = $('[data-role="country"]', card), citySel = $('[data-role="city"]', card);
+  cSel.innerHTML = `<option value="">Any country (random)</option>` +
+    locs.locations.map(l => `<option value="${esc(l.country)}">${esc(l.country)} (${l.servers})</option>`).join("");
+  if (sel.country && !locs.locations.some(l => l.country === sel.country)) {
+    cSel.insertAdjacentHTML("beforeend", `<option value="${esc(sel.country)}">${esc(sel.country)}</option>`);
+  }
+  cSel.value = sel.country || "";
+  const fillCities = () => {
+    const loc = locs.locations.find(l => l.country === cSel.value);
+    const cities = loc ? loc.cities : [];
+    citySel.innerHTML = `<option value="">Any city</option>` +
+      cities.map(c => `<option value="${esc(c.name)}">${esc(c.name)} (${c.servers})</option>`).join("");
+    citySel.disabled = busy.has(p.id) || !cities.length;
+  };
+  fillCities();
+  if (sel.city) citySel.value = sel.city;
+  cSel.onchange = () => { fillCities(); drafts[p.id] = { country: cSel.value || null, city: null }; };
+  citySel.onchange = () => { drafts[p.id] = { country: cSel.value || null, city: citySel.value || null }; };
+}
+
+async function run(id, label, fn) {
+  busy.add(id); render();
+  try { const r = await fn(); toast(label + (r && r.message ? ": " + r.message : "") + (r && r.notes && r.notes.length ? " — " + r.notes.join("; ") : "")); }
+  catch (e) { toast(e.message, true); }
+  finally { busy.delete(id); await refresh(); }
+}
+
+function render() {
+  if (!overview) return;
+  $("#mode").textContent = overview.mode === "exclusive" ? "Mode: one provider at a time" : "Mode: parallel";
+  renderHero();
+  const wrap = $("#cards");
+  for (const p of overview.providers) {
+    let card = wrap.querySelector(`[data-id="${CSS.escape(p.id)}"]`);
+    if (!card) { card = document.createElement("div"); card.dataset.id = p.id; wrap.appendChild(card); }
+    // don't clobber a select the user is interacting with
+    if (card.contains(document.activeElement) && document.activeElement.tagName === "SELECT") continue;
+    card.className = "card" + (p.active ? " active" : "");
+    card.innerHTML = cardHTML(p);
+    card.onclick = (ev) => {
+      const act = ev.target.dataset.act; if (!act) return;
+      ev.preventDefault();
+      const cSel = $('[data-role="country"]', card), citySel = $('[data-role="city"]', card);
+      if (act === "apply") {
+        const body = { country: cSel.value || null, city: citySel.value || null };
+        run(p.id, p.running ? `${p.name}: location applied` : p.name, async () => {
+          const r = await api("PUT", `/api/providers/${p.id}/location`, body);
+          delete drafts[p.id]; return r;
+        });
+      } else if (act === "activate") {
+        run(p.id, `${p.name} active`, () => api("POST", `/api/providers/${p.id}/activate`));
+      } else if (act === "stop") {
+        run(p.id, `${p.name} stopped`, () => api("POST", `/api/providers/${p.id}/stop`));
+      } else if (act === "refresh") {
+        loadLocations(p.id, true).then(l => { fillSelects(card, p, l); toast("Server list refreshed"); }).catch(e => toast(e.message, true));
+      }
+    };
+    loadLocations(p.id).then(l => fillSelects(card, p, l)).catch(e => {
+      $('[data-role="country"]', card).innerHTML = `<option value="">(server list unavailable)</option>`;
+      if (!locErrShown.has(p.id)) { locErrShown.add(p.id); toast(`${p.name}: ${e.message}`, true); }
+    });
+  }
+}
+
+async function refresh() {
+  try { overview = await api("GET", "/api/overview"); render(); }
+  catch (e) { toast(e.message, true); }
+}
+
+refresh();
+setInterval(() => { if (!busy.size) refresh(); }, 8000);
+</script>
+</body>
+</html>
