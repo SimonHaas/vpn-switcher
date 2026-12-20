@@ -38,13 +38,8 @@ Set `mode: parallel` in `config.yaml` if you'd rather run every provider at the 
 
 ## Docker image
 
-GitHub Actions builds `ghcr.io/simonhaas/vpn-switcher` for `linux/amd64` and `linux/arm64`:
-
-| Event | Tags |
-|---|---|
-| push to `main` | `latest`, `sha-<short>` |
-| tag `v1.2.3` | `1.2.3`, `1.2`, `sha-<short>` |
-| pull request | built only, not pushed |
+GitHub Actions builds `ghcr.io/simonhaas/vpn-switcher:latest` for `linux/amd64` and
+`linux/arm64` on every push to `main` (or manually via *Run workflow*).
 
 Because the repository is private, the package is private too. Either run
 `docker login ghcr.io` on the host (with a PAT that has `read:packages`) or make
